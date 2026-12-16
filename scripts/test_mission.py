@@ -1,61 +1,234 @@
-import time, math, csv
+"""Run the submission mission against local Gazebo + ArduSub SITL only."""
+
+import csv
+import math
+import time
+from pathlib import Path
+
 import rclpy
-from rclpy.qos import qos_profile_sensor_data as qos
-from mavros_msgs.msg import State, ManualControl
-from mavros_msgs.srv import SetMode, CommandBool, MessageInterval
-from std_msgs.msg import String, Float64
-from std_srvs.srv import Trigger
+import yaml
+from mavros_msgs.msg import State
+from mavros_msgs.srv import CommandBool, MessageInterval, SetMode
 from nav_msgs.msg import Odometry
-rclpy.init()
-n=rclpy.create_node('submission_sitl_test')
-data={}
-subs=[]
-for typ,topic,key in [(State,'/mavros/state','fcu'),(String,'/mission/state','phase'),(Odometry,'/sim/ground_truth/bluerov2_heavy/odometry','gt'),(Float64,'/mavros/global_position/rel_alt','depth')]:
-    subs.append(n.create_subscription(typ,topic,lambda m,k=key:data.update({k:m}),qos))
-pub=n.create_publisher(ManualControl,'/mavros/manual_control/send',10)
-def wait(pred,seconds,neutral=False):
-    end=time.monotonic()+seconds
-    while time.monotonic()<end:
-        if False:
-            m=ManualControl();m.z=500.0;pub.publish(m)
-        rclpy.spin_once(n,timeout_sec=.05)
-        if pred():return
-    raise RuntimeError('timeout')
-def call(typ,topic,req,neutral=False):
-    c=n.create_client(typ,topic)
-    wait(c.service_is_ready,20,neutral)
-    f=c.call_async(req);wait(f.done,15,neutral)
-    print(topic,f.result(),flush=True)
-    return f.result()
-try:
-    wait(lambda:'fcu' in data and data['fcu'].connected and 'gt' in data and 'phase' in data,60,True)
-    assert not data['fcu'].armed
-    assert call(MessageInterval,'/mavros/set_message_interval',MessageInterval.Request(message_id=33,message_rate=10.),True).success
-    assert call(SetMode,'/mavros/set_mode',SetMode.Request(custom_mode='ALT_HOLD'),True).mode_sent
-    wait(lambda:data['fcu'].mode=='ALT_HOLD',15,True)
-    wait(lambda:'depth' in data,30,True)
-    assert call(CommandBool,'/mavros/cmd/arming',CommandBool.Request(value=True),True).success
-    wait(lambda:data['fcu'].armed and 'depth' in data,30,True)
-    c=n.create_client(Trigger,'/mission/start')
-    wait(c.service_is_ready,10,True)
-    f=c.call_async(Trigger.Request())
-    wait(f.done,10)
-    result=f.result()
-    print('START',result,flush=True)
-    assert result.success
-    with open('logs/trajectory.csv','w') as f:
-        w=csv.writer(f);w.writerow(['t','phase','x','y','z','yaw_deg','rel_alt'])
-        t=time.monotonic();last=''
-        while time.monotonic()-t<135:
-            rclpy.spin_once(n,timeout_sec=.05)
-            p=data['gt'].pose.pose; q=p.orientation; phase=data['phase'].data
-            yaw=math.degrees(math.atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z)))
-            w.writerow([time.monotonic()-t,phase,p.position.x,p.position.y,p.position.z,yaw,data['depth'].data]);f.flush()
-            if phase!=last:print('PHASE',phase,p.position,yaw,flush=True);last=phase
-            if phase in ('FINISH','EMERGENCY'):break
-        assert last=='FINISH',last
-finally:
-    if 'fcu' in data and data['fcu'].armed:
-        call(Trigger,'/mission/abort',Trigger.Request())
-        call(CommandBool,'/mavros/cmd/arming',CommandBool.Request(value=False))
-    n.destroy_node();rclpy.shutdown()
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import Imu
+from std_msgs.msg import Float64, String
+from std_srvs.srv import Trigger
+
+EXPECTED_STATES = ["DIVE", "FORWARD_OUTBOUND", "TURN_180", "FORWARD_RETURN", "FINISH"]
+
+
+class MissionTest:
+    def __init__(self):
+        self.node = rclpy.create_node("submission_sitl_test")
+        with Path("src/banyu_submission/config/mission.yaml").open() as config:
+            self.config = yaml.safe_load(config)["mission_controller"][
+                "ros__parameters"
+            ]
+        self.samples = {}
+        self.received = {}
+        topics = [
+            (State, "/mavros/state", "fcu"),
+            (String, "/mission/state", "phase"),
+            (Odometry, "/sim/ground_truth/bluerov2_heavy/odometry", "truth"),
+            (Float64, "/mavros/global_position/rel_alt", "depth"),
+            (Imu, "/mavros/imu/data", "imu"),
+        ]
+        self.subscriptions = [
+            self.node.create_subscription(
+                kind,
+                topic,
+                lambda msg, k=key: self.record(k, msg),
+                qos_profile_sensor_data,
+            )
+            for kind, topic, key in topics
+        ]
+
+    def record(self, key, message):
+        self.samples[key] = message
+        self.received[key] = time.monotonic()
+
+    def spin(self):
+        rclpy.spin_once(self.node, timeout_sec=0.05)
+
+    def wait(self, predicate, seconds, description):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            self.spin()
+            if predicate():
+                return
+        raise RuntimeError(f"Timeout: {description}")
+
+    def call(self, service, topic, request):
+        client = self.node.create_client(service, topic)
+        try:
+            self.wait(client.service_is_ready, 15, topic)
+            future = client.call_async(request)
+            self.wait(future.done, 15, topic)
+            response = future.result()
+            print(topic, response, flush=True)
+            return response
+        finally:
+            self.node.destroy_client(client)
+
+    def fresh(self, key, limit=1.0):
+        return key in self.received and time.monotonic() - self.received[key] < limit
+
+    def prepare(self):
+        self.wait(
+            lambda: (
+                all(k in self.samples for k in ("fcu", "truth", "phase"))
+                and self.samples["fcu"].connected
+            ),
+            60,
+            "SITL connection and ground truth",
+        )
+        assert not self.samples["fcu"].armed, "Expected disarmed SITL"
+        assert self.call(
+            MessageInterval,
+            "/mavros/set_message_interval",
+            MessageInterval.Request(message_id=33, message_rate=10.0),
+        ).success
+        self.wait(
+            lambda: self.fresh("imu") and self.fresh("depth"), 30, "IMU and depth"
+        )
+        # SET_MODE acknowledgement only confirms transmission, not acceptance.
+        deadline = time.monotonic() + 45
+        while self.samples["fcu"].mode != "ALT_HOLD":
+            if time.monotonic() > deadline:
+                raise RuntimeError("ArduSub did not enter ALT_HOLD")
+            self.call(
+                SetMode, "/mavros/set_mode", SetMode.Request(custom_mode="ALT_HOLD")
+            )
+            until = time.monotonic() + 2
+            while time.monotonic() < until:
+                self.spin()
+                if self.samples["fcu"].mode == "ALT_HOLD":
+                    break
+        # Wait for battery monitoring and EKF to finish initializing.
+        # Arming checks remain enabled; never use force-arm.
+        deadline = time.monotonic() + 35
+        while not self.samples["fcu"].armed:
+            if time.monotonic() > deadline:
+                raise RuntimeError("ArduSub pre-arm checks did not pass")
+            until = time.monotonic() + 3
+            while time.monotonic() < until:
+                self.spin()
+            response = self.call(
+                CommandBool, "/mavros/cmd/arming", CommandBool.Request(value=True)
+            )
+            if response.success:
+                break
+        self.wait(
+            lambda: (
+                self.samples["fcu"].armed and self.fresh("imu") and self.fresh("depth")
+            ),
+            20,
+            "armed vehicle with fresh telemetry",
+        )
+
+    def pose(self):
+        p = self.samples["truth"].pose.pose
+        q = p.orientation
+        yaw = math.degrees(
+            math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        )
+        return p.position.x, p.position.y, p.position.z, yaw
+
+    def run(self):
+        self.prepare()
+        initial = self.pose()
+        initial_altitude = self.samples["depth"].data
+        assert self.call(Trigger, "/mission/start", Trigger.Request()).success
+        seen = []
+        phase_start = {}
+        t0 = time.monotonic()
+        with Path("logs/trajectory.csv").open("w") as output:
+            writer = csv.writer(output)
+            writer.writerow(["t", "phase", "x", "y", "z", "yaw_deg", "rel_alt"])
+            while time.monotonic() - t0 < 135:
+                self.spin()
+                phase = self.samples["phase"].data
+                if not self.fresh("truth", 2):
+                    raise RuntimeError("Ground truth became stale")
+                pose = self.pose()
+                writer.writerow(
+                    [time.monotonic() - t0, phase, *pose, self.samples["depth"].data]
+                )
+                output.flush()
+                if phase != "IDLE" and (not seen or phase != seen[-1]):
+                    seen.append(phase)
+                    phase_start[phase] = pose
+                    print("PHASE", phase, pose, flush=True)
+                if phase in ("FINISH", "EMERGENCY"):
+                    break
+        assert seen == EXPECTED_STATES, f"Unexpected state sequence: {seen}"
+        # FINISH sends zero surge. Allow hydrodynamic coast-down before measuring
+        # the final position. This never feeds back to the mission controller.
+        finish_pose = self.pose()
+        until = time.monotonic() + 5
+        while time.monotonic() < until:
+            self.spin()
+            assert self.samples["phase"].data == "FINISH"
+            assert self.samples["fcu"].armed
+            if not self.fresh("truth", 2):
+                raise RuntimeError("Stale ground truth during finish hold")
+        end = self.pose()
+        print("FINISH_SETTLED", end, flush=True)
+        print(
+            f"FINISH_TRANSITION_ERROR_M={math.hypot(finish_pose[0] - initial[0], finish_pose[1] - initial[1]):.3f}"
+        )
+        turn = phase_start["FORWARD_RETURN"]
+        dive = phase_start["FORWARD_OUTBOUND"]
+        depth_error = abs((initial[2] - dive[2]) - self.config["depth_m"])
+        turn_error = abs(180 - abs(math.remainder(turn[3] - initial[3], 360)))
+        return_error = math.hypot(end[0] - initial[0], end[1] - initial[1])
+        outbound = math.hypot(
+            phase_start["TURN_180"][0] - dive[0], phase_start["TURN_180"][1] - dive[1]
+        )
+        print(
+            f"METRICS depth_error_m={depth_error:.3f} turn_error_deg={turn_error:.3f} "
+            f"outbound_distance_m={outbound:.3f} return_error_m={return_error:.3f} "
+            f"native_depth_change_m={initial_altitude - self.samples['depth'].data:.3f}"
+        )
+        assert depth_error <= self.config["depth_tolerance_m"], (
+            "Ground-truth dive accuracy"
+        )
+        assert turn_error <= self.config["heading_tolerance_deg"], (
+            "Ground-truth turn accuracy"
+        )
+        assert outbound > 0.1, "No meaningful outbound motion"
+        print("PASS: full FSM sequence, dive and turn tolerances")
+        # Position accuracy is reported separately: this is open-loop surge.
+        assert self.call(Trigger, "/mission/abort", Trigger.Request()).success
+        self.wait(
+            lambda: self.samples["phase"].data == "EMERGENCY", 3, "abort transition"
+        )
+        print("PASS: explicit abort transition")
+
+    def cleanup(self):
+        if self.samples.get("fcu") and self.samples["fcu"].armed:
+            try:
+                self.call(Trigger, "/mission/abort", Trigger.Request())
+            finally:
+                self.call(
+                    CommandBool, "/mavros/cmd/arming", CommandBool.Request(value=False)
+                )
+                self.wait(
+                    lambda: not self.samples["fcu"].armed, 10, "disarm confirmation"
+                )
+        self.node.destroy_node()
+
+
+def main():
+    rclpy.init()
+    test = MissionTest()
+    try:
+        test.run()
+    finally:
+        test.cleanup()
+        rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()
