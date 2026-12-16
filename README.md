@@ -35,10 +35,73 @@ Edit `src/banyu_submission/config/mission.yaml`. Depth is relative to the
 mission start, in meters, and heading tolerance is in degrees. Surge power is
 a normalized manual demand, not meters per second or measured thruster force.
 
-The checked-in configuration is **for Qualification SITL only**.
+The checked-in `mission.yaml` configuration is **for Qualification SITL only**.
 `depth_setpoint_offset_m: -0.18` is an empirical correction for the observed
 difference between the ArduSub EKF-origin altitude setpoint and home-relative
 telemetry. Do not assume this offset transfers to physical hardware.
+
+## Physical vehicle (NUC + Navigator)
+
+Hardware launch is separate from simulation. Check and calibrate
+`src/banyu_submission/config/hardware.yaml` before deployment. Its depth offset
+is initially zero; this is a placeholder, not a verified hardware calibration.
+The configuration contains example mission values and must be checked against
+pool dimensions and safe operating limits.
+
+Open the vehicle-side MAVLink endpoint, confirm its address/port, and run on
+the NUC (substitute the actual MAVROS URL for the shell variable):
+
+```bash
+bash scripts/run_hardware.sh "$FCU_URL"
+```
+
+The wrapper defaults to ROS domain 79 and localhost ROS discovery. MAVROS
+connects through the explicitly supplied endpoint; it does not start SITL.
+A telemetry-only preflight checks that the FCU is disarmed, there is one
+connected MAVROS state publisher, depth stream 33 is near 10 Hz, and IMU/depth
+and heartbeat are continuously fresh. Only a passing preflight launches FSM.
+
+No automatic mode change, arming or mission start is performed. After the
+physical safety checks and calibration are completed, use the operator's
+existing GCS to select ALT_HOLD and arm, with no competing joystick or other
+command publisher. In a separate NUC terminal:
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source install/local_setup.bash
+export ROS_DOMAIN_ID=79
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+ros2 topic echo /mission/status --field data
+```
+
+When the operator is ready, explicitly call:
+
+```bash
+ros2 service call /mission/start std_srvs/srv/Trigger "{}"
+```
+
+Abort with `ros2 service call /mission/abort std_srvs/srv/Trigger "{}"`.
+Abort requests neutral translation; it is not an automatic disarm or surfacing
+procedure. Use the verified GCS recovery / disarm and physical emergency
+procedure, including on loss of communication. FINISH retains depth and
+heading hold until operator recovery. Do not rely on stopping the ROS launch
+as the sole emergency procedure.
+
+### Mission status
+
+`/mission/state` remains the existing machine-readable state name.
+`/mission/status` publishes operator-readable status around twice per second.
+Example during a timed leg:
+
+```text
+CURRENT: FORWARD_OUTBOUND | surge 30.0% | elapsed 3.0/10.0 s | remaining 7.0 s | NEXT: TURN_180
+```
+
+DIVE and TURN_180 report measured depth / heading error and timeout remaining,
+not a time-based completion prediction. The status reports commanded surge,
+not measured vehicle speed or thrust.
+
+Hardware launch and preflight have not been tested against a physical Navigator.
 
 ## Simulation and E2E test
 

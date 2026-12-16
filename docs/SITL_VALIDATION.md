@@ -58,3 +58,25 @@ SITL have been observed; the repeat also verified post-FINISH abort. A
 mid-mission abort matrix, connection loss, sensor failure and physical-pool
 testing remain unverified. No claim of hardware readiness or exact XY
 return is made.
+
+## Hardware launch and live status update
+
+Build and hardware launch argument discovery passed. A mock ROS FCU test
+verified preflight accepts a disarmed FCU streaming valid telemetry at 10 Hz,
+and rejects an already armed FCU. No physical Navigator was connected.
+
+Two additional Qualification SITL runs after adding the status publisher
+completed the full sequence. The final run verified the published CURRENT and
+NEXT labels and decreasing countdown on both timed surge legs. Measured
+depth error 0.015 m, heading turn error 1.401 degrees, outbound travel 5.799 m,
+XY error at FINISH 0.668 m and after five seconds coast-down 0.258 m.
+Explicit abort and normal disarm also passed. The hardware launch itself has
+not been exercised end-to-end against a real vehicle.
+
+Example actual status output:
+
+```text
+CURRENT: FORWARD_OUTBOUND | surge 30.0% | elapsed 0.0/10.0 s | remaining 10.0 s | NEXT: TURN_180
+CURRENT: FORWARD_OUTBOUND | surge 30.0% | elapsed 10.0/10.0 s | remaining 0.0 s | NEXT: TURN_180
+CURRENT: TURN_180 | rotate 180 deg | heading error 180.0 deg | timeout remaining 40.0 s | NEXT: FORWARD_RETURN
+```

@@ -1,12 +1,14 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <iomanip>
 #include <mavros_msgs/msg/attitude_target.hpp>
 #include <mavros_msgs/msg/global_position_target.hpp>
 #include <mavros_msgs/msg/manual_control.hpp>
 #include <mavros_msgs/msg/state.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/imu.hpp>
+#include <sstream>
 #include <std_msgs/msg/float64.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <std_srvs/srv/trigger.hpp>
@@ -32,6 +34,8 @@ class Mission : public rclcpp::Node {
   rclcpp::Publisher<mavros_msgs::msg::AttitudeTarget>::SharedPtr attitude;
   rclcpp::Publisher<mavros_msgs::msg::GlobalPositionTarget>::SharedPtr depth_target;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr progress_;
+  Clock::time_point progress_published_{};
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr start, abort;
   rclcpp::TimerBase::SharedPtr timer;
   double age(Clock::time_point t) {
@@ -55,6 +59,7 @@ class Mission : public rclcpp::Node {
     state_ = p;
     state_entered_ = Clock::now();
     stable_since_ = {};
+    progress_published_ = {};
     RCLCPP_INFO(get_logger(), "%s", state_names_[p]);
   }
   bool settled(bool ok) {
@@ -97,7 +102,57 @@ class Mission : public rclcpp::Node {
       attitude->publish(a);
     }
   }
+  // Operator-readable status; this does not participate in control decisions.
+  void publish_progress() {
+    if (age(progress_published_) < 0.5)
+      return;
+    progress_published_ = Clock::now();
+    const double elapsed = age(state_entered_);
+    std::ostringstream message;
+    message << std::fixed << std::setprecision(1) << "CURRENT: " << state_names_[state_] << " | ";
+    switch (state_) {
+      case IDLE:
+        message << (ready() ? "Ready; waiting for START"
+                            : "Waiting for armed ALT_HOLD and fresh telemetry")
+                << " | NEXT: DIVE";
+        break;
+      case DIVE:
+        message << std::setprecision(2) << "depth " << initial_altitude_m_ - relative_altitude_m_
+                << "/" << depth_m_ << " m | timeout remaining " << std::setprecision(1)
+                << std::max(0.0, state_timeout_s_ - elapsed) << " s | NEXT: FORWARD_OUTBOUND";
+        break;
+      case FORWARD_OUTBOUND:
+      case FORWARD_RETURN: {
+        const bool outbound = state_ == FORWARD_OUTBOUND;
+        const double duration = outbound ? outbound_duration_s_ : return_duration_s_;
+        const double power = outbound ? outbound_power_ : return_power_;
+        message << "surge " << power * 100 << "% | elapsed " << std::min(elapsed, duration) << "/"
+                << duration << " s | remaining " << std::max(0.0, duration - elapsed)
+                << " s | NEXT: " << (outbound ? "TURN_180" : "FINISH");
+        break;
+      }
+      case TURN_180: {
+        const double error_deg =
+            std::abs(std::remainder(return_heading_rad_ - heading_rad_, 2 * std::acos(-1.0))) *
+            180 / std::acos(-1.0);
+        message << "rotate 180 deg | heading error " << error_deg << " deg | timeout remaining "
+                << std::max(0.0, state_timeout_s_ - elapsed) << " s | NEXT: FORWARD_RETURN";
+        break;
+      }
+      case FINISH:
+        message << "Surge stopped; depth and heading hold | NEXT: none (operator recovery)";
+        break;
+      case EMERGENCY:
+        message << "Mission aborted; neutral command requested | NEXT: manual recovery";
+        break;
+    }
+    std_msgs::msg::String output;
+    output.data = message.str();
+    progress_->publish(output);
+  }
+
   void tick() {
+    publish_progress();
     std_msgs::msg::String s;
     s.data = state_names_[state_];
     status->publish(s);
@@ -203,6 +258,7 @@ class Mission : public rclcpp::Node {
     depth_target =
         create_publisher<mavros_msgs::msg::GlobalPositionTarget>("/mavros/setpoint_raw/global", 10);
     status = create_publisher<std_msgs::msg::String>("/mission/state", 10);
+    progress_ = create_publisher<std_msgs::msg::String>("/mission/status", 10);
     start = create_service<std_srvs::srv::Trigger>(
         "/mission/start", [this](std_srvs::srv::Trigger::Request::SharedPtr,
                                  std_srvs::srv::Trigger::Response::SharedPtr r) {

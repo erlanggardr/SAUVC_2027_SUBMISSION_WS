@@ -27,9 +27,11 @@ class MissionTest:
             ]
         self.samples = {}
         self.received = {}
+        self.progress_samples = []
         topics = [
             (State, "/mavros/state", "fcu"),
             (String, "/mission/state", "phase"),
+            (String, "/mission/status", "progress"),
             (Odometry, "/sim/ground_truth/bluerov2_heavy/odometry", "truth"),
             (Float64, "/mavros/global_position/rel_alt", "depth"),
             (Imu, "/mavros/imu/data", "imu"),
@@ -45,6 +47,8 @@ class MissionTest:
         ]
 
     def record(self, key, message):
+        if key == "progress":
+            self.progress_samples.append(message.data)
         self.samples[key] = message
         self.received[key] = time.monotonic()
 
@@ -199,6 +203,26 @@ class MissionTest:
         )
         assert outbound > 0.1, "No meaningful outbound motion"
         print("PASS: full FSM sequence, dive and turn tolerances")
+        for current, upcoming in zip(EXPECTED_STATES[:-1], EXPECTED_STATES[1:]):
+            matches = [
+                line
+                for line in self.progress_samples
+                if line.startswith(f"CURRENT: {current} |")
+                and f"NEXT: {upcoming}" in line
+            ]
+            assert matches, f"Missing mission status for {current}"
+            print("STATUS", matches[0], flush=True)
+            if current in ("FORWARD_OUTBOUND", "FORWARD_RETURN"):
+                remaining = [
+                    float(line.split("remaining ")[1].split(" s")[0])
+                    for line in matches
+                ]
+                assert len(remaining) > 1 and remaining[0] > remaining[-1]
+                print("STATUS", matches[-1], flush=True)
+        assert any(
+            line.startswith("CURRENT: FINISH |") for line in self.progress_samples
+        )
+        print("PASS: live mission status, next state and surge countdown")
         # Position accuracy is reported separately: this is open-loop surge.
         assert self.call(Trigger, "/mission/abort", Trigger.Request()).success
         self.wait(

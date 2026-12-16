@@ -1,0 +1,16 @@
+# Physical vehicle profile. Confirm these values during supervised pool tests.
+mission_controller:
+  ros__parameters:
+    depth_m: 1.0
+    # Do NOT reuse the -0.18 m Qualification SITL calibration.
+    # Calibrate the EKF-origin versus home-relative depth reference first.
+    depth_setpoint_offset_m: 0.0
+    outbound_s: 10.0
+    return_s: 10.0
+    outbound_power: 0.3
+    return_power: 0.3
+    depth_tolerance_m: 0.1
+    heading_tolerance_deg: 3.0
+    settle_s: 2.0
+    state_timeout_s: 40.0
+    mission_timeout_s: 120.0
