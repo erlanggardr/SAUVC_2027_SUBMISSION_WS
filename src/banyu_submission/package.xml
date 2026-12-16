@@ -1,0 +1,8 @@
+<package format="3">
+<name>banyu_submission</name><version>0.1.0</version>
+<description>Minimal ArduSub submission FSM</description>
+<maintainer email="maintainer@example.com">Banyu</maintainer><license>Apache-2.0</license>
+<buildtool_depend>ament_cmake</buildtool_depend>
+<depend>rclcpp</depend><depend>mavros_msgs</depend><depend>sensor_msgs</depend><depend>geometry_msgs</depend><depend>std_msgs</depend><depend>std_srvs</depend>
+<exec_depend>mavros</exec_depend><exec_depend>launch_ros</exec_depend>
+<export><build_type>ament_cmake</build_type></export></package>

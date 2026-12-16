@@ -1,0 +1,6 @@
+# Stock MAVROS 2.16.0 autonomy profile. Configure FCU parameters separately.
+# Avoid automatic full parameter downloads delaying time-sensitive telemetry.
+/mavros:
+  ros__parameters:
+    plugin_denylist:
+      - param
