@@ -137,3 +137,15 @@ real-time guarantee; timeout enters EMERGENCY and requests neutral motion.
 FINISH retains native depth/heading hold and requires operator recovery.
 The physical profile is unvalidated; deadline fault injection was not part of
 this nominal test.
+
+## Script organization regression
+
+Moved the integration test to `tests/test_mission.py` while preserving
+`bash scripts/test.sh`. Simplified preflight predicates and retained only the
+latest FCU state in the depth-stream helper. All safety checks, mission
+parameters, ROS interfaces, launch arguments and FSM code were retained.
+Shell/Python syntax checks, build, and mock hardware preflight passed.
+Qualification SITL completed in 25.799 s with a signed turn of -181.428 degrees,
+depth error 0.015 m, heading error 1.384 degrees, outbound 4.643 m and return
+error 0.224 m after coast-down. Status, abort, disarm and cleanup passed;
+the test exited with code 0. No physical robot was tested.

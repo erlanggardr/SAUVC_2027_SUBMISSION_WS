@@ -124,6 +124,7 @@ disconnected: the harness arms the simulated FCU.
 bash scripts/test.sh
 ```
 
+The shell wrapper runs the integration checks in `tests/test_mission.py`.
 The harness waits for fresh telemetry, confirms ALT_HOLD and arming, checks the
 complete FSM sequence, measures depth and heading errors against ground truth,
 reports XY return error, and verifies an explicit abort after FINISH. It then
@@ -132,11 +133,22 @@ disarms and cleans up the launched simulator processes.
 Evidence is saved under `logs/` (not committed). See the validation report in
 `docs/SITL_VALIDATION.md` for measured results.
 
+## Script entry points
+
+| Command | Purpose |
+| --- | --- |
+| `bash scripts/run_hardware.sh "$FCU_URL"` | Launch the physical vehicle stack; waits for an explicit operator start |
+| `bash scripts/sim.sh` | Launch Qualification Gazebo + ArduSub SITL + MAVROS only |
+| `bash scripts/test.sh` | Launch the isolated simulation and automatically verify the FSM |
+
+`preflight.py` and `configure_depth_stream.py` are hardware telemetry helpers.
+The test programs live under `tests/`; use the shell test wrapper for isolation.
+
 ## Formatting
 
 ```bash
 clang-format -i src/banyu_submission/src/mission_controller.cpp
-ruff format scripts/*.py src/banyu_submission/launch/*.py
+ruff format scripts/*.py tests/*.py src/banyu_submission/launch/*.py
 ```
 
 ## Safety and limitations

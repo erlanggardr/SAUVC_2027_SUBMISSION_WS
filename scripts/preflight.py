@@ -28,12 +28,10 @@ def main():
         (Imu, "/mavros/imu/data", "imu"),
         (Float64, "/mavros/global_position/rel_alt", "depth"),
     ]
-    subscriptions = [
+    for kind, topic, key in topics:
         node.create_subscription(
             kind, topic, lambda msg, k=key: record(k, msg), qos_profile_sensor_data
         )
-        for kind, topic, key in topics
-    ]
 
     def wait(condition, timeout, reason):
         deadline = time.monotonic() + timeout
@@ -51,19 +49,23 @@ def main():
     def fresh(key, maximum_age):
         return key in received and time.monotonic() - received[key] < maximum_age
 
+    def unique_connected_state():
+        return (
+            samples["state"].connected
+            and node.count_publishers("/mavros/state") == 1
+        )
+
     def telemetry_ready():
         if not all(
             fresh(key, age)
             for key, age in (("state", 3.0), ("imu", 1.0), ("depth", 1.0))
         ):
             return False
-        if not samples["state"].connected or samples["state"].armed:
-            return False
-        if node.count_publishers("/mavros/state") != 1:
+        if not unique_connected_state() or samples["state"].armed:
             return False
         imu = samples["imu"]
         q = imu.orientation
-        norm = math.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+        norm = math.hypot(q.x, q.y, q.z, q.w)
         return (
             imu.orientation_covariance[0] != -1
             and math.isfinite(norm)
@@ -73,11 +75,7 @@ def main():
 
     try:
         wait(
-            lambda: (
-                fresh("state", 3.0)
-                and samples["state"].connected
-                and node.count_publishers("/mavros/state") == 1
-            ),
+            lambda: fresh("state", 3.0) and unique_connected_state(),
             40,
             "No unique connected MAVROS state publisher",
         )
@@ -105,8 +103,6 @@ def main():
         node.get_logger().error(f"PREFLIGHT FAIL: {exc}")
         return 1
     finally:
-        for subscription in subscriptions:
-            node.destroy_subscription(subscription)
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

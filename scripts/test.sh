@@ -34,4 +34,4 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
-timeout 220 python3 -u scripts/test_mission.py
+timeout 220 python3 -u tests/test_mission.py

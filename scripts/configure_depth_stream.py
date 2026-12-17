@@ -15,10 +15,15 @@ from std_msgs.msg import Float64
 def configure_depth_stream(node, namespace, wait, clock_ns, rate=10.0):
     """Request message 33 while disarmed, then verify actual received cadence."""
     ns = "/" + namespace.strip("/")
-    states = []
+    state = None
     samples = []
+
+    def record_state(message):
+        nonlocal state
+        state = message
+
     state_sub = node.create_subscription(
-        State, ns + "/state", states.append, qos_profile_sensor_data
+        State, ns + "/state", record_state, qos_profile_sensor_data
     )
     depth_sub = node.create_subscription(
         Float64,
@@ -29,11 +34,11 @@ def configure_depth_stream(node, namespace, wait, clock_ns, rate=10.0):
     client = node.create_client(MessageInterval, ns + "/set_message_interval")
     try:
         wait(
-            lambda: client.service_is_ready() and states and states[-1].connected,
+            lambda: client.service_is_ready() and state is not None and state.connected,
             40,
             "native depth interval service or FCU unavailable",
         )
-        if states[-1].armed:
+        if state.armed:
             raise RuntimeError("Configure native depth stream before arming")
         future = client.call_async(
             MessageInterval.Request(message_id=33, message_rate=rate)
@@ -49,7 +54,7 @@ def configure_depth_stream(node, namespace, wait, clock_ns, rate=10.0):
         )
         elapsed = (samples[-1] - samples[0]) / 1e9
         observed = (len(samples) - 1) / elapsed
-        if observed < 0.8 * rate or observed > 1.3 * rate:
+        if not 0.8 * rate <= observed <= 1.3 * rate:
             raise RuntimeError(
                 f"native depth stream {observed:.2f} Hz, requested {rate:.2f} Hz"
             )
