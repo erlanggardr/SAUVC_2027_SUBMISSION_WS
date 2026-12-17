@@ -69,10 +69,30 @@ A telemetry-only preflight checks that the FCU is disarmed, there is one
 connected MAVROS state publisher, depth stream 33 is near 10 Hz, and IMU/depth
 and heartbeat are continuously fresh. Only a passing preflight launches FSM.
 
-No automatic mode change, arming or mission start is performed. After the
-physical safety checks and calibration are completed, use the operator's
-existing GCS to select ALT_HOLD and arm, with no competing joystick or other
-command publisher. In a separate NUC terminal:
+No automatic mode change or arming is performed. After preflight passes and
+physical safety checks and calibration are complete, use the operator's GCS to
+select ALT_HOLD and arm, with no competing joystick or command publisher.
+The hardware wrapper then prompts in the same terminal:
+
+```text
+Type START and press Enter to start the 3-second countdown: START
+Countdown (press any key to cancel):
+3...
+2...
+1...
+GO! Requesting mission start...
+```
+
+Only exact uppercase START confirms the request. Any key during the countdown
+cancels it and returns to the prompt. The wrapper checks that exactly one START
+service is available, then makes a single request; ROS discovery and service
+latency may delay the actual mission start beyond the displayed countdown.
+The 30-second mission timer begins when the FSM accepts START, not during the
+countdown. A rejected request can be retried after another confirmation.
+The wrapper requires an interactive terminal, and keeps MAVROS and the mission
+node running after START and FINISH for operator recovery.
+
+For optional live monitoring in a separate NUC terminal:
 
 ```bash
 source /opt/ros/jazzy/setup.bash
@@ -82,11 +102,8 @@ export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 ros2 topic echo /mission/status --field data
 ```
 
-When the operator is ready, explicitly call:
-
-```bash
-ros2 service call /mission/start std_srvs/srv/Trigger "{}"
-```
+The direct ROS start service is still available to other clients, but bypasses
+the terminal countdown; do not use it if the countdown is needed.
 
 Abort with `ros2 service call /mission/abort std_srvs/srv/Trigger "{}"`.
 Abort requests neutral translation; it is not an automatic disarm or surfacing
@@ -137,7 +154,7 @@ Evidence is saved under `logs/` (not committed). See the validation report in
 
 | Command | Purpose |
 | --- | --- |
-| `bash scripts/run_hardware.sh "$FCU_URL"` | Launch the physical vehicle stack; waits for an explicit operator start |
+| `bash scripts/run_hardware.sh "$FCU_URL"` | Launch the physical vehicle stack; type START for a 3-second countdown |
 | `bash scripts/sim.sh` | Launch Qualification Gazebo + ArduSub SITL + MAVROS only |
 | `bash scripts/test.sh` | Launch the isolated simulation and automatically verify the FSM |
 

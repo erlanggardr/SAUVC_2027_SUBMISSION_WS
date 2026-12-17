@@ -149,3 +149,16 @@ Qualification SITL completed in 25.799 s with a signed turn of -181.428 degrees,
 depth error 0.015 m, heading error 1.384 degrees, outbound 4.643 m and return
 error 0.224 m after coast-down. Status, abort, disarm and cleanup passed;
 the test exited with code 0. No physical robot was tested.
+
+## Interactive hardware start countdown
+
+The hardware shell wrapper now waits for the preflight-gated START service,
+requires exact uppercase START on an interactive terminal, displays a cancellable
+3-second countdown and calls the existing service once. Manual mode selection
+and arming remain required; the FSM and its 30-second mission deadline are unchanged.
+Tested the actual wrapper in a pseudo-terminal on isolated ROS domain 91 with
+an injected fake launch process and a real ROS Trigger service (no physical FCU).
+Invalid confirmation and countdown cancellation sent zero requests; successful
+confirmation sent exactly one request after 4.633 seconds including discovery
+and service startup latency. Shell syntax check passed. Physical hardware and
+end-to-end hardware launch remain unverified.
