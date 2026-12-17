@@ -80,3 +80,30 @@ CURRENT: FORWARD_OUTBOUND | surge 30.0% | elapsed 0.0/10.0 s | remaining 10.0 s 
 CURRENT: FORWARD_OUTBOUND | surge 30.0% | elapsed 10.0/10.0 s | remaining 0.0 s | NEXT: TURN_180
 CURRENT: TURN_180 | rotate 180 deg | heading error 180.0 deg | timeout remaining 40.0 s | NEXT: FORWARD_RETURN
 ```
+
+## Behavior-preserving FSM refactor
+
+Compared with commit `296e8d1`, both timed surge states share one `forward()`
+helper, depth and heading calculations are reused by control and status, and
+neutral-only commands are explicit. No YAML, ROS interfaces, command fields,
+control frequency, safety thresholds or state transitions were changed.
+The state switch is shorter; explicit helpers and names make the complete file
+slightly longer. No additional node or package was introduced.
+
+Regression on the same Qualification world and BlueROV2 Heavy:
+
+| Measurement | Previous run | Refactored run |
+|---|---:|---:|
+| Full FSM sequence | PASS | PASS |
+| Ground-truth dive error (m) | 0.015 | 0.015 |
+| Ground-truth turn error (deg) | 1.401 | 1.403 |
+| Outbound travel (m) | 5.799 | 5.881 |
+| XY error at FINISH (m) | 0.668 | 0.704 |
+| XY error after five-second coast-down (m) | 0.258 | 0.261 |
+
+Both depth and turn meet the unchanged 0.1 m / 3 degree acceptance limits.
+XY return error is observational only. Build, clang-format, mock hardware
+preflight (disarmed accepted, armed rejected), hardware launch argument
+inspection, status countdown, post-FINISH abort and normal disarm all passed.
+The E2E script exited with code 0. No physical hardware or new fault-injection
+scenarios were tested in this regression.
