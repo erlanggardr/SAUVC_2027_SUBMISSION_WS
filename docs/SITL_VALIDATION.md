@@ -107,3 +107,33 @@ preflight (disarmed accepted, armed rejected), hardware launch argument
 inspection, status countdown, post-FINISH abort and normal disarm all passed.
 The E2E script exited with code 0. No physical hardware or new fault-injection
 scenarios were tested in this regression.
+
+## 30-second clockwise mission profile
+
+Both hardware and SITL profiles now use an eight-second outbound surge,
+eight-second return surge, 30-second active mission deadline, and 15-second
+per-state timeout for dive/turn. Surge power, depth target, settling duration,
+and tolerances are unchanged. The TURN_180 state first commands a clockwise
+90-degree heading and switches to the final target after measured clockwise
+rotation of at least 45 degrees. ArduSub continues to control depth and heading.
+The E2E test checks accumulated signed ground-truth yaw and START-to-FINISH time.
+
+Qualification SITL results (exit code 0):
+
+| Measurement | Result |
+|---|---:|
+| START request to FINISH | 25.891 s |
+| Time margin to 30 seconds | 4.109 s |
+| Signed turn (ENU yaw) | -181.446 degrees (clockwise) |
+| Ground-truth dive error | 0.015 m |
+| Ground-truth final heading error | 1.393 degrees |
+| Outbound travel | 4.677 m |
+| XY error at FINISH | 0.687 m |
+| XY error after five-second coast-down | 0.233 m |
+
+Complete sequence, both countdowns, next-state labels, post-FINISH abort,
+and normal disarm passed. The deadline is evaluated at 20 Hz, not as a hard
+real-time guarantee; timeout enters EMERGENCY and requests neutral motion.
+FINISH retains native depth/heading hold and requires operator recovery.
+The physical profile is unvalidated; deadline fault injection was not part of
+this nominal test.

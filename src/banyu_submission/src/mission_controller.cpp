@@ -31,6 +31,7 @@ class Mission : public rclcpp::Node {
   mavros_msgs::msg::State vehicle_;
   double heading_rad_ = 0, relative_altitude_m_ = 0, initial_altitude_m_ = 0,
          initial_heading_rad_ = 0, return_heading_rad_ = 0;
+  bool turn_final_target_ = false;
   double depth_setpoint_offset_m_ = 0.0;
   double depth_m_, outbound_duration_s_, return_duration_s_, outbound_power_, return_power_,
       depth_tolerance_m_, heading_tolerance_rad_, settle_s_, state_timeout_s_, mission_timeout_s_;
@@ -161,8 +162,9 @@ class Mission : public rclcpp::Node {
       }
       case TURN_180: {
         const double error_deg = heading_error_rad(return_heading_rad_) * 180 / kPi;
-        message << "rotate 180 deg | heading error " << error_deg << " deg | timeout remaining "
-                << std::max(0.0, state_timeout_s_ - elapsed) << " s | NEXT: FORWARD_RETURN";
+        message << "rotate 180 deg clockwise | heading error " << error_deg
+                << " deg | timeout remaining " << std::max(0.0, state_timeout_s_ - elapsed)
+                << " s | NEXT: FORWARD_RETURN";
         break;
       }
       case FINISH:
@@ -172,6 +174,9 @@ class Mission : public rclcpp::Node {
         message << "Mission aborted; neutral command requested | NEXT: manual recovery";
         break;
     }
+    if (state_ != IDLE && state_ != FINISH && state_ != EMERGENCY)
+      message << " | mission remaining "
+              << std::max(0.0, mission_timeout_s_ - age(mission_started_)) << " s";
     std_msgs::msg::String output;
     output.data = message.str();
     progress_pub_->publish(output);
@@ -189,8 +194,11 @@ class Mission : public rclcpp::Node {
       return;
     }
     if (state_ != EMERGENCY &&
-        (!ready() || (state_ != FINISH && age(mission_started_) > mission_timeout_s_))) {
-      log_readiness();
+        (!ready() || (state_ != FINISH && age(mission_started_) >= mission_timeout_s_))) {
+      if (state_ != FINISH && age(mission_started_) >= mission_timeout_s_)
+        RCLCPP_ERROR(get_logger(), "Mission deadline exceeded (%.1f s)", mission_timeout_s_);
+      else
+        log_readiness();
       transition(EMERGENCY);
     }
     if (state_ == EMERGENCY) {
@@ -217,8 +225,15 @@ class Mission : public rclcpp::Node {
         forward(outbound_power_, outbound_duration_s_, initial_heading_rad_, TURN_180);
         break;
       case TURN_180:
-        hold_depth_heading(return_heading_rad_);
-        if (settled(heading_error_rad(return_heading_rad_) <= heading_tolerance_rad_))
+        // ENU yaw decreases clockwise. A 180-degree target alone is ambiguous.
+        // Start toward -90 degrees, then command the final heading after 45 degrees.
+        if (std::remainder(heading_rad_ - initial_heading_rad_, 2 * kPi) <= -kPi / 4)
+          turn_final_target_ = true;
+        hold_depth_heading(turn_final_target_
+                               ? return_heading_rad_
+                               : std::remainder(initial_heading_rad_ - kPi / 2, 2 * kPi));
+        if (settled(turn_final_target_ &&
+                    heading_error_rad(return_heading_rad_) <= heading_tolerance_rad_))
           transition(FORWARD_RETURN);
         break;
       case FORWARD_RETURN:
@@ -238,19 +253,20 @@ class Mission : public rclcpp::Node {
     depth_setpoint_offset_m_ = declare_parameter("depth_setpoint_offset_m", 0.0);
     if (!std::isfinite(depth_setpoint_offset_m_) || std::abs(depth_setpoint_offset_m_) > 0.5)
       throw std::runtime_error("Invalid depth setpoint offset");
-    outbound_duration_s_ = declare_parameter("outbound_s", 10.0);
-    return_duration_s_ = declare_parameter("return_s", 10.0);
+    outbound_duration_s_ = declare_parameter("outbound_s", 8.0);
+    return_duration_s_ = declare_parameter("return_s", 8.0);
     outbound_power_ = declare_parameter("outbound_power", 0.3);
     return_power_ = declare_parameter("return_power", 0.3);
     depth_tolerance_m_ = declare_parameter("depth_tolerance_m", 0.1);
     heading_tolerance_rad_ = declare_parameter("heading_tolerance_deg", 3.0) * kPi / 180;
     settle_s_ = declare_parameter("settle_s", 2.0);
-    state_timeout_s_ = declare_parameter("state_timeout_s", 40.0);
-    mission_timeout_s_ = declare_parameter("mission_timeout_s", 120.0);
+    state_timeout_s_ = declare_parameter("state_timeout_s", 15.0);
+    mission_timeout_s_ = declare_parameter("mission_timeout_s", 30.0);
     if (!(depth_m_ > 0 && outbound_duration_s_ > 0 && return_duration_s_ > 0 &&
           outbound_power_ > 0 && outbound_power_ <= 1 && return_power_ > 0 && return_power_ <= 1 &&
           depth_tolerance_m_ > 0 && heading_tolerance_rad_ > 0 && settle_s_ > 0 &&
-          state_timeout_s_ > settle_s_ && mission_timeout_s_ > state_timeout_s_))
+          state_timeout_s_ > settle_s_ && mission_timeout_s_ > state_timeout_s_ &&
+          outbound_duration_s_ + return_duration_s_ + 2 * settle_s_ < mission_timeout_s_))
       throw std::runtime_error("Invalid mission parameters");
     // ROS telemetry inputs and vehicle command outputs.
     state_sub_ = create_subscription<mavros_msgs::msg::State>(
@@ -289,7 +305,7 @@ class Mission : public rclcpp::Node {
           if (r->success && state_ == IDLE) {
             initial_altitude_m_ = relative_altitude_m_;
             initial_heading_rad_ = heading_rad_;
-            return_heading_rad_ = std::remainder(heading_rad_ + kPi, 2 * kPi);
+            return_heading_rad_ = std::remainder(heading_rad_ - kPi, 2 * kPi);
             mission_started_ = Clock::now();
             transition(DIVE);
           }

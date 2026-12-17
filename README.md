@@ -16,8 +16,16 @@ IDLE -> DIVE -> FORWARD_OUTBOUND -> TURN_180 -> FORWARD_RETURN -> FINISH
 - Gazebo ground truth: test measurement only, never a control input.
 
 DIVE and TURN_180 are feedback-driven; only surge legs use elapsed time.
-The robot holds depth and heading while traversing both legs. FINISH commands
-zero surge but does not provide XY position hold.
+The robot holds depth and heading while traversing both legs. TURN_180 first
+commands a clockwise intermediate heading before the final 180-degree heading,
+so that the direction is not ambiguous. FINISH commands zero surge but does not
+provide XY position hold.
+
+Both profiles default to a 30-second active mission deadline from accepted START,
+with eight seconds of surge per leg. Dive and turn are sensor-driven, not timed;
+if they take too long, the FSM enters EMERGENCY rather than continuing past the
+deadline. The deadline is checked at the 20 Hz control loop (not a hard real-time
+guarantee). FINISH retains depth/heading hold pending operator recovery.
 
 ## Build
 
@@ -94,7 +102,7 @@ as the sole emergency procedure.
 Example during a timed leg:
 
 ```text
-CURRENT: FORWARD_OUTBOUND | surge 30.0% | elapsed 3.0/10.0 s | remaining 7.0 s | NEXT: TURN_180
+CURRENT: FORWARD_OUTBOUND | surge 30.0% | elapsed 3.0/8.0 s | remaining 5.0 s | NEXT: TURN_180 | mission remaining 22.0 s
 ```
 
 DIVE and TURN_180 report measured depth / heading error and timeout remaining,

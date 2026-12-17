@@ -143,9 +143,12 @@ class MissionTest:
         self.prepare()
         initial = self.pose()
         initial_altitude = self.samples["depth"].data
+        start_requested = time.monotonic()
         assert self.call(Trigger, "/mission/start", Trigger.Request()).success
         seen = []
         phase_start = {}
+        turn_rotation = 0.0
+        last_turn_yaw = None
         t0 = time.monotonic()
         with Path("logs/trajectory.csv").open("w") as output:
             writer = csv.writer(output)
@@ -160,13 +163,25 @@ class MissionTest:
                     [time.monotonic() - t0, phase, *pose, self.samples["depth"].data]
                 )
                 output.flush()
+                if phase == "TURN_180" or (
+                    phase == "FORWARD_RETURN" and last_turn_yaw is not None
+                ):
+                    if last_turn_yaw is not None:
+                        turn_rotation += math.remainder(pose[3] - last_turn_yaw, 360)
+                    last_turn_yaw = pose[3] if phase == "TURN_180" else None
                 if phase != "IDLE" and (not seen or phase != seen[-1]):
                     seen.append(phase)
                     phase_start[phase] = pose
                     print("PHASE", phase, pose, flush=True)
                 if phase in ("FINISH", "EMERGENCY"):
                     break
+        elapsed = time.monotonic() - start_requested
         assert seen == EXPECTED_STATES, f"Unexpected state sequence: {seen}"
+        print(f"MISSION_ELAPSED_S={elapsed:.3f} SIGNED_TURN_DEG={turn_rotation:.3f}")
+        assert elapsed <= self.config["mission_timeout_s"], "Mission exceeded deadline"
+        assert abs(turn_rotation + 180) <= self.config["heading_tolerance_deg"], (
+            "Expected clockwise turn of 180 degrees"
+        )
         # FINISH sends zero surge. Allow hydrodynamic coast-down before measuring
         # the final position. This never feeds back to the mission controller.
         finish_pose = self.pose()
